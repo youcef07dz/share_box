@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Share Box</string>
+    <string name="notif_channel_transfer_name">Active Transfers</string>
+    <string name="notif_channel_transfer_desc">Shows ongoing high-speed peer-to-peer file transfers</string>
+    <string name="notif_channel_chat_name">Device Messages</string>
+    <string name="notif_channel_chat_desc">Incoming messages from paired nearby devices</string>
+    <string name="notif_action_pause">Pause</string>
+    <string name="notif_action_resume">Resume</string>
+    <string name="notif_action_stop">Stop</string>
+    <string name="nav_transfers">Home</string>
+    <string name="nav_pair">Pair</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_system">More</string>
+    <string name="hero_banner_desc">High-speed peer-to-peer wireless data transfer illustration</string>
+    <string name="qr_code_desc">Scannable QR pairing code for Share Box</string>
+    <string name="http_qr_desc">Scannable QR code for the Share Box browser HTTP file host</string>
+</resources>

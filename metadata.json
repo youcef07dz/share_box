@@ -1,0 +1,6 @@
+{
+  "name": "Share Box",
+  "description": "High-speed peer-to-peer file, folder, and game asset (OBB) transfer app with concurrent Wi-Fi Direct, Hotspot, Bluetooth, and USB transports, QR pairing, and local chat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
