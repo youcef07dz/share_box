@@ -21,43 +21,75 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Offline QR encoding/decoding using `com.google.zxing:core` (~600 KB, zero Play Services dependency).
- * Works identically from API 21–37 including offline and de-Googled devices.
+ * Ultra-compact offline QR encoder/decoder optimized for low-resolution and blurry cameras.
  *
- * Wire URI format:
- *   sharebox://pair?d=<base64url-encoded compact JSON>
+ * Compact format (~35–48 chars -> large chunky Version 3–4 QR blocks):
+ *   SB|<ip>|<port>|<token6>|<5g:1/0>|<shortName>
+ *   Example: SB|192.168.49.1|45800|a7f2k9|1|Pixel
+ *
+ * Also stays backwards-compatible with `sharebox://pair?d=...`, JSON, and raw `ip:port`.
  */
 object QrCodec {
 
+    private const val COMPACT_PREFIX = "SB|"
     private const val SCHEME = "sharebox"
     private const val HOST = "pair"
     private const val PARAM_DATA = "d"
 
+    fun encodeCompactPairing(
+        hostIp: String,
+        controlPort: Int,
+        token: String,
+        supports5Ghz: Boolean,
+        deviceName: String,
+    ): String {
+        val safeToken = token.filter { it.isLetterOrDigit() }.take(6).ifEmpty { "000000" }
+        val shortName = deviceName
+            .replace("|", "")
+            .trim()
+            .take(12)
+            .trim()
+            .ifEmpty { "Device" }
+        val flag5g = if (supports5Ghz) "1" else "0"
+        return "$COMPACT_PREFIX$hostIp|$controlPort|$safeToken|$flag5g|$shortName"
+    }
+
     fun encodePairingUri(payload: PairingPayload): String {
-        val json = JSONObject().apply {
-            put("v", payload.version)
-            put("id", payload.deviceId)
-            put("n", payload.deviceName)
-            put("ip", payload.hostIp)
-            put("cp", payload.controlPort)
-            put("dp", payload.dataPort)
-            put("tok", payload.sessionToken)
-            put("tr", JSONArray(payload.transports.map { it.name }))
-            put("b", payload.preferredBand.name)
-            payload.hotspotSsid?.let { put("ssid", it) }
-            payload.hotspotPassword?.let { put("pwd", it) }
-            payload.bluetoothAddress?.let { put("bt", it) }
-            put("ts", payload.timestampMs)
-        }
-        val encoded = Base64.encodeToString(
-            json.toString().toByteArray(Charsets.UTF_8),
-            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
+        val supports5 = payload.preferredBand != WifiBand.BAND_2_4_GHZ
+        return encodeCompactPairing(
+            hostIp = payload.hostIp,
+            controlPort = payload.controlPort,
+            token = payload.sessionToken,
+            supports5Ghz = supports5,
+            deviceName = payload.deviceName,
         )
-        return "$SCHEME://$HOST?$PARAM_DATA=$encoded"
     }
 
     fun decodePairingUri(raw: String): Result<PairingPayload> = runCatching {
         val trimmed = raw.trim()
+
+        // 1. Ultra-compact camera-friendly format: SB|ip|port|token|5g|name
+        if (trimmed.startsWith(COMPACT_PREFIX)) {
+            val parts = trimmed.split("|")
+            require(parts.size >= 5) { "Invalid Share Box QR code" }
+            val ip = parts[1].trim()
+            val port = parts[2].toIntOrNull() ?: 45800
+            val token = parts[3].trim()
+            val supports5g = parts[4].trim() == "1"
+            val name = parts.getOrNull(5)?.trim().orEmpty().ifEmpty { "Device ($ip)" }
+            return@runCatching PairingPayload(
+                deviceId = "qr-$ip-$token",
+                deviceName = name,
+                hostIp = ip,
+                controlPort = port,
+                dataPort = port + 1,
+                sessionToken = token,
+                transports = listOf(TransportId.WIFI_DIRECT, TransportId.WIFI_HOTSPOT, TransportId.USB),
+                preferredBand = if (supports5g) WifiBand.BAND_5_GHZ else WifiBand.BAND_2_4_GHZ,
+            )
+        }
+
+        // 2. Legacy sharebox://pair?d=... or JSON
         val jsonStr = if (trimmed.startsWith("$SCHEME://", ignoreCase = true)) {
             val uri = Uri.parse(trimmed)
             val encoded = uri.getQueryParameter(PARAM_DATA)
@@ -69,11 +101,11 @@ object QrCodec {
         } else if (trimmed.startsWith("{")) {
             trimmed
         } else {
-            // Support direct "ip:port" quick entry as fallback
+            // 3. Direct IPv4[:port] fallback
             val parts = trimmed.split(":")
             val ip = parts[0].trim()
             require(ip.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$"))) {
-                "Enter a sharebox:// URI or valid IPv4[:port]"
+                "Enter a valid IP address (e.g. 192.168.49.1)"
             }
             val port = parts.getOrNull(1)?.toIntOrNull() ?: 45800
             return@runCatching PairingPayload(
@@ -117,15 +149,18 @@ object QrCodec {
         )
     }
 
+    /**
+     * Renders a high-contrast, wide-quiet-zone QR bitmap so even weak/blurry cameras decode it fast.
+     */
     fun generateQrBitmap(content: String, sizePx: Int = 640): Bitmap {
         val hints = mapOf(
-            EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
-            EncodeHintType.MARGIN to 2,
+            EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L, // Fewer modules = MUCH bigger pixels!
+            EncodeHintType.MARGIN to 3, // Generous white border for reliable camera lock
             EncodeHintType.CHARACTER_SET to "UTF-8",
         )
         val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
         val pixels = IntArray(sizePx * sizePx)
-        val dark = Color.rgb(11, 18, 32)
+        val dark = Color.BLACK
         val light = Color.WHITE
         for (y in 0 until sizePx) {
             val offset = y * sizePx
@@ -156,7 +191,12 @@ object QrCodec {
             )
             val bitmap = BinaryBitmap(HybridBinarizer(source))
             val reader = MultiFormatReader().apply {
-                setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
+                setHints(
+                    mapOf(
+                        DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                        DecodeHintType.TRY_HARDER to true,
+                    ),
+                )
             }
             reader.decode(bitmap).text
         }.getOrNull()
@@ -169,7 +209,12 @@ object QrCodec {
             val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
             val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
             val reader = MultiFormatReader().apply {
-                setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
+                setHints(
+                    mapOf(
+                        DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                        DecodeHintType.TRY_HARDER to true,
+                    ),
+                )
             }
             reader.decode(binaryBitmap).text
         }.getOrNull()

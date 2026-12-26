@@ -555,11 +555,15 @@ class TransferEngine(
                         val json = JSONObject(String(frame.payload, Charsets.UTF_8))
                         peerId = json.optString("id", initialPeerId)
                         peerName = json.optString("n", initialPeerName)
+                        val peer5g = json.optBoolean("s5", false)
+                        val chosenBand = transportManager.negotiateBand(peer5g)
+                        transportManager.setPreferredBand(chosenBand)
                         controlChannels[peerId] = out
                         _connectedPeerIds.update { it + peerId }
                         val ack = JSONObject().apply {
                             put("id", localDeviceId)
                             put("n", localDeviceName)
+                            put("s5", transportManager.supports5Ghz())
                         }
                         BinaryFrameProtocol.writeFrame(
                             out,
@@ -567,6 +571,12 @@ class TransferEngine(
                             0,
                             ack.toString().toByteArray(Charsets.UTF_8),
                         )
+                    }
+                    BinaryFrameProtocol.FrameType.HELLO_ACK -> {
+                        val json = JSONObject(String(frame.payload, Charsets.UTF_8))
+                        val peer5g = json.optBoolean("s5", false)
+                        val chosenBand = transportManager.negotiateBand(peer5g)
+                        transportManager.setPreferredBand(chosenBand)
                     }
                     BinaryFrameProtocol.FrameType.CHAT_MSG -> {
                         val json = JSONObject(String(frame.payload, Charsets.UTF_8))
@@ -744,6 +754,7 @@ class TransferEngine(
             put("id", localDeviceId)
             put("n", localDeviceName)
             put("tok", token)
+            put("s5", transportManager.supports5Ghz())
             put("v", BinaryFrameProtocol.PROTOCOL_VERSION)
         }
         BinaryFrameProtocol.writeFrame(

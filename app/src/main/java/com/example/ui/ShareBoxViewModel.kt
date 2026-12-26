@@ -31,6 +31,8 @@ import com.example.transfer.qr.QrCodec
 import com.example.transfer.service.ShareBoxService
 import com.example.transfer.storage.FolderTransferHelper
 import com.example.transfer.storage.ObbTransferHelper
+import com.example.transfer.transport.NearbyDevice
+import com.example.transfer.transport.NearbySource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -51,12 +53,35 @@ class ShareBoxViewModel(application: Application) : AndroidViewModel(application
     private val app = application as ShareBoxApp
     private val container = app.container
     private val transportManager = container.transportManager
+    private val nearbyDiscovery = container.nearbyDiscovery
     private val engine = container.transferEngine
     private val httpServer = container.httpFileServer
     private val db = container.database
     private val settingsStore = container.settingsStore
 
     val httpHostState: StateFlow<HttpHostState> = httpServer.state
+    val isScanningNearby: StateFlow<Boolean> = nearbyDiscovery.isScanning
+    val autoSelectedBand: StateFlow<WifiBand> = transportManager.preferredBand
+
+    val nearbyDevices: StateFlow<List<NearbyDevice>> = combine(
+        nearbyDiscovery.discovered,
+        transportManager.wifiDirect.discoveredPeers,
+    ) { nsdList, p2pList ->
+        val p2pDevices = p2pList.map { dev ->
+            NearbyDevice(
+                id = "p2p-${dev.deviceAddress}",
+                name = dev.deviceName.ifBlank { dev.deviceAddress },
+                hostIp = "192.168.49.1",
+                supports5Ghz = false,
+                source = NearbySource.WIFI_DIRECT,
+                p2pAddress = dev.deviceAddress,
+            )
+        }
+        nsdList + p2pDevices
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _isWifiOn = MutableStateFlow(transportManager.isWifiEnabled())
+    val isWifiOn: StateFlow<Boolean> = _isWifiOn.asStateFlow()
 
     val settings: StateFlow<ShareBoxSettings> = settingsStore.settings
         .stateIn(
@@ -148,10 +173,65 @@ class ShareBoxViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshDeviceState() {
+        _isWifiOn.value = transportManager.isWifiEnabled()
         transportManager.refreshAll()
         httpServer.refreshHostIp()
         _capabilities.value = CompatibilityInspector.inspect(app, transportManager)
         regeneratePairingUri(settings.value)
+    }
+
+    fun ensureWifiOn() {
+        val enabled = transportManager.ensureWifiEnabled(app)
+        _isWifiOn.value = enabled
+        if (!enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            _toastMessage.value = ShareBoxUiMessage("Turn on Wi-Fi in the panel to connect")
+        }
+    }
+
+    fun startNearbyScan() {
+        ensureWifiOn()
+        nearbyDiscovery.startScanning()
+        viewModelScope.launch {
+            if (transportManager.wifiDirect.hasRequiredPermissions()) {
+                transportManager.setTransportEnabled(TransportId.WIFI_DIRECT, true)
+            }
+        }
+    }
+
+    fun stopNearbyScan() {
+        nearbyDiscovery.stopScanning()
+    }
+
+    fun connectToNearbyDevice(device: NearbyDevice) {
+        stopNearbyScan()
+        if (device.source == NearbySource.WIFI_DIRECT && !device.p2pAddress.isNullOrBlank()) {
+            transportManager.wifiDirect.connectToPeer(device.p2pAddress)
+            _toastMessage.value = ShareBoxUiMessage("Connecting to ${device.name} via Wi-Fi Direct…")
+            return
+        }
+        val chosenBand = transportManager.negotiateBand(device.supports5Ghz)
+        val peer = PeerEndpoint(
+            deviceId = device.id,
+            deviceName = device.name,
+            hostIp = device.hostIp,
+            controlPort = device.port,
+            dataPort = device.port + 1,
+            sessionToken = "nearby",
+            transports = listOf(TransportId.WIFI_DIRECT, TransportId.WIFI_HOTSPOT, TransportId.USB),
+            activeBand = chosenBand,
+        )
+        viewModelScope.launch {
+            transportManager.setPreferredBand(chosenBand)
+            settingsStore.setPreferredBand(chosenBand)
+            db.pairedPeers().upsert(peer.toEntity())
+            _selectedPeerId.value = peer.deviceId
+            val res = withContext(Dispatchers.IO) { engine.connectToPeer(peer) }
+            res.onSuccess {
+                _toastMessage.value = ShareBoxUiMessage("Connected to ${peer.deviceName} (${chosenBand.shortLabel})")
+            }.onFailure { err ->
+                _toastMessage.value = ShareBoxUiMessage("Connection failed: ${err.message}", isError = true)
+            }
+        }
     }
 
     fun startHttpHost() {
@@ -208,13 +288,25 @@ class ShareBoxViewModel(application: Application) : AndroidViewModel(application
     fun clearHttpHostedItems() = httpServer.clearHostedItems()
 
     fun beginReceiveMode() {
+        ensureWifiOn()
         if (!engine.isRunning.value) {
             ShareBoxService.start(app)
         }
         viewModelScope.launch {
             transportManager.setTransportEnabled(TransportId.WIFI_DIRECT, true)
+            transportManager.wifiDirect.createGroupWithPreferredBand()
+            nearbyDiscovery.registerReceiver(
+                deviceName = settings.value.deviceName,
+                port = BinaryFrameProtocol.DEFAULT_CONTROL_PORT,
+                supports5Ghz = transportManager.supports5Ghz(),
+                token = engine.sessionToken,
+            )
             refreshDeviceState()
         }
+    }
+
+    fun stopReceiveAdvertising() {
+        nearbyDiscovery.unregisterReceiver()
     }
 
     fun toggleForegroundService() {
@@ -274,29 +366,25 @@ class ShareBoxViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun regeneratePairingUri(s: ShareBoxSettings) {
-        val active = transportManager.activeTransportIds().ifEmpty {
-            listOf(TransportId.WIFI_DIRECT, TransportId.WIFI_HOTSPOT)
-        }
-        val payload = PairingPayload(
-            deviceId = s.deviceId,
-            deviceName = s.deviceName,
+        _pairingUri.value = QrCodec.encodeCompactPairing(
             hostIp = transportManager.primaryHostIp(),
             controlPort = BinaryFrameProtocol.DEFAULT_CONTROL_PORT,
-            dataPort = BinaryFrameProtocol.DEFAULT_DATA_PORT,
-            sessionToken = engine.sessionToken,
-            transports = active,
-            preferredBand = s.preferredBand,
-            hotspotSsid = transportManager.wifiHotspot.activeSsid.value,
-            hotspotPassword = transportManager.wifiHotspot.activePassphrase.value,
-            bluetoothAddress = transportManager.bluetooth.localAddressIfPermitted(),
+            token = engine.sessionToken,
+            supports5Ghz = transportManager.supports5Ghz(),
+            deviceName = s.deviceName,
         )
-        _pairingUri.value = QrCodec.encodePairingUri(payload)
     }
 
     fun handleScannedOrEnteredPairing(raw: String) {
         viewModelScope.launch {
             val result = QrCodec.decodePairingUri(raw)
             result.onSuccess { payload ->
+                // Auto-select 5 GHz only if BOTH sender and receiver support 5 GHz; otherwise 2.4 GHz.
+                val peerSupports5g = payload.preferredBand != WifiBand.BAND_2_4_GHZ
+                val negotiatedBand = transportManager.negotiateBand(peerSupports5g)
+                transportManager.setPreferredBand(negotiatedBand)
+                settingsStore.setPreferredBand(negotiatedBand)
+
                 val peer = PeerEndpoint(
                     deviceId = payload.deviceId,
                     deviceName = payload.deviceName,
@@ -305,27 +393,26 @@ class ShareBoxViewModel(application: Application) : AndroidViewModel(application
                     dataPort = payload.dataPort,
                     sessionToken = payload.sessionToken,
                     transports = payload.transports,
-                    activeBand = payload.preferredBand,
+                    activeBand = negotiatedBand,
                     bluetoothAddress = payload.bluetoothAddress,
                 )
                 db.pairedPeers().upsert(peer.toEntity())
                 _selectedPeerId.value = peer.deviceId
-                _toastMessage.value = ShareBoxUiMessage("Paired with ${peer.deviceName} (${peer.hostIp})")
 
                 val connectRes = withContext(Dispatchers.IO) {
                     engine.connectToPeer(peer)
                 }
                 connectRes.onSuccess {
-                    _toastMessage.value = ShareBoxUiMessage("Connected live to ${peer.deviceName}")
+                    _toastMessage.value = ShareBoxUiMessage("Connected to ${peer.deviceName} (${negotiatedBand.shortLabel})")
                 }.onFailure { err ->
                     _toastMessage.value = ShareBoxUiMessage(
-                        "Saved ${peer.deviceName}. Direct link pending: ${err.message ?: "peer offline"}",
+                        "Saved ${peer.deviceName} (${negotiatedBand.shortLabel}): ${err.message ?: "waiting for receiver"}",
                         isError = false,
                     )
                 }
             }.onFailure { err ->
                 _toastMessage.value = ShareBoxUiMessage(
-                    err.message ?: "Invalid QR pairing payload",
+                    err.message ?: "Invalid QR code",
                     isError = true,
                 )
             }

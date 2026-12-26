@@ -138,6 +138,10 @@ private fun ShareBoxRoot(viewModel: ShareBoxViewModel) {
     val capabilities by viewModel.capabilities.collectAsStateWithLifecycle()
     val pairingUri by viewModel.pairingUri.collectAsStateWithLifecycle()
     val httpHostState by viewModel.httpHostState.collectAsStateWithLifecycle()
+    val nearbyDevices by viewModel.nearbyDevices.collectAsStateWithLifecycle()
+    val isScanningNearby by viewModel.isScanningNearby.collectAsStateWithLifecycle()
+    val isWifiOn by viewModel.isWifiOn.collectAsStateWithLifecycle()
+    val autoBand by viewModel.autoSelectedBand.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val pendingObbExport by viewModel.pendingObbExportJob.collectAsStateWithLifecycle()
 
@@ -326,13 +330,23 @@ private fun ShareBoxRoot(viewModel: ShareBoxViewModel) {
                         ShareBoxTab.HOME -> HomeScreen(
                             deviceName = settings.deviceName,
                             hostIp = primaryHostIp,
+                            isWifiOn = isWifiOn,
+                            autoSelectedBand = autoBand,
                             pairingUri = pairingUri,
                             httpState = httpHostState,
                             pairedPeers = pairedPeers,
                             selectedPeerId = selectedPeerId,
+                            nearbyDevices = nearbyDevices,
+                            isScanningNearby = isScanningNearby,
                             stagedItems = stagedItems,
                             activeJobs = activeJobs,
                             isServiceRunning = isServiceRunning,
+                            onEnsureWifiOn = viewModel::ensureWifiOn,
+                            onStartNearbyScan = viewModel::startNearbyScan,
+                            onStopNearbyScan = viewModel::stopNearbyScan,
+                            onConnectNearbyDevice = viewModel::connectToNearbyDevice,
+                            onConnectPeer = viewModel::connectToPeer,
+                            onSubmitPairingInput = viewModel::handleScannedOrEnteredPairing,
                             onStartReceiveMode = viewModel::beginReceiveMode,
                             onPickFilesForSend = { sendFilePicker.launch(arrayOf("*/*")) },
                             onPickMediaForSend = {
@@ -349,7 +363,6 @@ private fun ShareBoxRoot(viewModel: ShareBoxViewModel) {
                             onRemoveStagedItem = viewModel::removeStagedItem,
                             onClearStaged = viewModel::clearStagedItems,
                             onSendStaged = viewModel::sendStagedToSelectedPeer,
-                            onGoToPair = { currentTab = ShareBoxTab.PAIR },
                             onStartHttpHost = viewModel::startHttpHost,
                             onStopHttpHost = viewModel::stopHttpHost,
                             onPickFilesForHttp = { httpFilePicker.launch(arrayOf("*/*")) },
@@ -357,7 +370,6 @@ private fun ShareBoxRoot(viewModel: ShareBoxViewModel) {
                             onRemoveHttpItem = viewModel::removeHttpHostedItem,
                             onClearHttpItems = viewModel::clearHttpHostedItems,
                             onCancelJob = viewModel::cancelJob,
-                            onOpenMorePage = { currentTab = ShareBoxTab.MORE },
                         )
 
                         ShareBoxTab.PAIR -> PairScreen(

@@ -111,6 +111,41 @@ class TransportManager(context: Context) {
     fun supports5Ghz(): Boolean = wifiManager?.is5GHzBandSupported == true
 
     /**
+     * Automatically selects 5 GHz only when BOTH this device and the receiver support it;
+     * otherwise falls back cleanly to 2.4 GHz.
+     */
+    fun negotiateBand(peerSupports5Ghz: Boolean): WifiBand {
+        return if (supports5Ghz() && peerSupports5Ghz) {
+            WifiBand.BAND_5_GHZ
+        } else {
+            WifiBand.BAND_2_4_GHZ
+        }
+    }
+
+    fun isWifiEnabled(): Boolean = wifiManager?.isWifiEnabled == true
+
+    /**
+     * Turns Wi-Fi on directly on Android 9 and below, or opens Android's official Wi-Fi Panel
+     * on Android 10+ (where Google prohibits background apps from toggling Wi-Fi directly).
+     */
+    @Suppress("DEPRECATION")
+    fun ensureWifiEnabled(context: android.content.Context): Boolean {
+        val wm = wifiManager ?: return false
+        if (wm.isWifiEnabled) return true
+        return if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+            runCatching { wm.isWifiEnabled = true }.isSuccess && wm.isWifiEnabled
+        } else {
+            runCatching {
+                val panelIntent = android.content.Intent(android.provider.Settings.Panel.ACTION_WIFI).apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(panelIntent)
+            }
+            false
+        }
+    }
+
+    /**
      * Returns all non-loopback IPv4 addresses on the device, preferring USB/P2P/Wi-Fi interfaces.
      */
     fun getLocalIpv4Addresses(): List<Pair<String, String>> {

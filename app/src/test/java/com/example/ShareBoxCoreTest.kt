@@ -89,4 +89,25 @@ class ShareBoxCoreTest {
         assertEquals(stripe, decodedStripe)
         assertTrue(BinaryFrameProtocol.CHUNK_SIZE_BYTES == 256 * 1024)
     }
+
+    @Test
+    fun compactQr_roundTripsShortCameraFriendlyFormat() {
+        val compact = com.example.transfer.qr.QrCodec.encodeCompactPairing(
+            hostIp = "192.168.49.1",
+            controlPort = 45800,
+            token = "abcdef1234",
+            supports5Ghz = true,
+            deviceName = "Pixel 9 Pro XL",
+        )
+        assertEquals("SB|192.168.49.1|45800|abcdef|1|Pixel 9 Pro", compact)
+        assertTrue(compact.length <= 50)
+
+        val decoded = com.example.transfer.qr.QrCodec.decodePairingUri(compact).getOrThrow()
+        assertEquals("192.168.49.1", decoded.hostIp)
+        assertEquals(45800, decoded.controlPort)
+        assertEquals(45801, decoded.dataPort)
+        assertEquals("abcdef", decoded.sessionToken)
+        assertEquals(com.example.transfer.model.WifiBand.BAND_5_GHZ, decoded.preferredBand)
+        assertEquals("Pixel 9 Pro", decoded.deviceName)
+    }
 }
